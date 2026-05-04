@@ -59,6 +59,7 @@ The meaning of the flags:
 * ``--task``: the name of the tasks (see ``configs.json``)
 * ``--batch_size``, ``--max_len``, ``--lr``, ``--n_epochs``: the batch size, max sequence length, learning rate, and the number of epochs
 * ``--lm``: the language model. We now support ``bert``, ``distilbert``, and ``albert`` (``distilbert`` by default).
+* ``--finetuning``: fine-tune the language model during training. If omitted, Ditto freezes the language model and trains only the classifier head.
 * ``--fp16``: whether train with the half-precision floating point optimization
 * ``--da``, ``--dk``, ``--summarize``: the 3 optimizations of Ditto. See the followings for details.
 * ``--save_model``: if this flag is on, then save the checkpoint to ``{logdir}/{task}/model.pt``.

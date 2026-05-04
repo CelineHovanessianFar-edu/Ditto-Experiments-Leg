@@ -12768,3 +12768,4 @@ appmap.log
 .venv/Scripts/sacremoses.exe
 .venv/Scripts/tqdm.exe
 .venv/Scripts/transformers-cli.exe
+.venv/

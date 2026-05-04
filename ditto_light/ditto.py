@@ -13,7 +13,10 @@ from .dataset import DittoDataset
 from torch.utils import data
 from transformers import AutoModel, AdamW, get_linear_schedule_with_warmup
 from tensorboardX import SummaryWriter
-from apex import amp
+try:
+    from apex import amp
+except ImportError:
+    amp = None
 
 lm_mp = {'roberta': 'roberta-base',
          'distilbert': 'distilbert-base-uncased'}
@@ -30,11 +33,17 @@ class DittoModel(nn.Module):
 
         self.device = device
         self.alpha_aug = alpha_aug
+        self.finetuning_lm = True
 
         # linear layer
         hidden_size = self.bert.config.hidden_size
         self.fc = torch.nn.Linear(hidden_size, 2)
 
+    def freeze_lm(self):
+        """Freeze the pretrained language model and train only the classifier."""
+        for param in self.bert.parameters():
+            param.requires_grad = False
+        self.finetuning_lm = False
 
     def forward(self, x1, x2=None):
         """Encode the left, right, and the concatenation of left+right.
@@ -47,6 +56,15 @@ class DittoModel(nn.Module):
             Tensor: binary prediction
         """
         x1 = x1.to(self.device) # (batch_size, seq_len)
+        if self.finetuning_lm:
+            enc = self._encode(x1, x2)
+        else:
+            with torch.no_grad():
+                enc = self._encode(x1, x2)
+
+        return self.fc(enc) # .squeeze() # .sigmoid()
+
+    def _encode(self, x1, x2=None):
         if x2 is not None:
             # MixDA
             x2 = x2.to(self.device) # (batch_size, seq_len)
@@ -56,11 +74,8 @@ class DittoModel(nn.Module):
             enc2 = enc[batch_size:] # (batch_size, emb_size)
 
             aug_lam = np.random.beta(self.alpha_aug, self.alpha_aug)
-            enc = enc1 * aug_lam + enc2 * (1.0 - aug_lam)
-        else:
-            enc = self.bert(x1)[0][:, 0, :]
-
-        return self.fc(enc) # .squeeze() # .sigmoid()
+            return enc1 * aug_lam + enc2 * (1.0 - aug_lam)
+        return self.bert(x1)[0][:, 0, :]
 
 
 def evaluate(model, iterator, threshold=None):
@@ -120,6 +135,8 @@ def train_step(train_iter, model, optimizer, scheduler, hp):
     """
     criterion = nn.CrossEntropyLoss()
     # criterion = nn.MSELoss()
+    if not hp.finetuning:
+        model.bert.eval()
     for i, batch in enumerate(train_iter):
         optimizer.zero_grad()
 
@@ -133,6 +150,8 @@ def train_step(train_iter, model, optimizer, scheduler, hp):
         loss = criterion(prediction, y.to(model.device))
 
         if hp.fp16:
+            if amp is None:
+                raise ImportError("NVIDIA Apex is required for --fp16 training.")
             with amp.scale_loss(loss, optimizer) as scaled_loss:
                 scaled_loss.backward()
         else:
@@ -181,10 +200,15 @@ def train(trainset, validset, testset, run_tag, hp):
     model = DittoModel(device=device,
                        lm=hp.lm,
                        alpha_aug=hp.alpha_aug)
-    model = model.cuda()
-    optimizer = AdamW(model.parameters(), lr=hp.lr)
+    model = model.to(device)
+    if not hp.finetuning:
+        model.freeze_lm()
+        print("Training classifier head only; pretrained LM parameters are frozen.")
+    optimizer = AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=hp.lr)
 
     if hp.fp16:
+        if amp is None:
+            raise ImportError("NVIDIA Apex is required for --fp16 training.")
         model, optimizer = amp.initialize(model, optimizer, opt_level='O2')
     num_steps = (len(trainset) // hp.batch_size) * hp.n_epochs
     scheduler = get_linear_schedule_with_warmup(optimizer,

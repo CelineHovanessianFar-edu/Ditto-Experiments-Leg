@@ -9,6 +9,37 @@ from .augment import Augmenter
 lm_mp = {'roberta': 'roberta-base',
          'distilbert': 'distilbert-base-uncased'}
 
+def iter_ditto_records(lines):
+    record = ''
+    start_lineno = 1
+
+    for lineno, line in enumerate(lines, start=1):
+        line = line.strip()
+        if not line:
+            continue
+
+        if not record:
+            start_lineno = lineno
+            record = line
+        else:
+            record += ' ' + line
+
+        parts = record.rsplit('\t', 1)
+        if len(parts) != 2 or parts[1] not in {'0', '1'}:
+            continue
+
+        pair = parts[0].split('\t', 1)
+        if len(pair) != 2:
+            continue
+
+        yield pair[0], pair[1], parts[1]
+        record = ''
+
+    if record:
+        raise ValueError(
+            f"Malformed Ditto record starting at line {start_lineno}: {record}"
+        )
+
 def get_tokenizer(lm):
     if lm in lm_mp:
         return AutoTokenizer.from_pretrained(lm_mp[lm])
@@ -36,8 +67,7 @@ class DittoDataset(data.Dataset):
         else:
             lines = open(path, encoding='utf-8')
 
-        for line in lines:
-            s1, s2, label = line.strip().split('\t')
+        for s1, s2, label in iter_ditto_records(lines):
             self.pairs.append((s1, s2))
             self.labels.append(int(label))
 
@@ -114,4 +144,3 @@ class DittoDataset(data.Dataset):
             x12 = [xi + [0]*(maxlen - len(xi)) for xi in x12]
             return torch.LongTensor(x12), \
                    torch.LongTensor(y)
-
